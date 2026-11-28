@@ -8,28 +8,112 @@
     body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
     textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
     button { padding: .4rem .8rem; font: inherit; }
+    select { font: inherit; }
     pre { white-space: pre-wrap; }
+    .error { color: #b00020; }
+    .warn { padding: .5rem .75rem; border: 1px solid #c77700; background: #fff4e0; }
+    [hidden] { display: none; }
   </style>
 </head>
 <body>
   <h1>Входящие заявки</h1>
-  <form>
+  <form novalidate>
     <label for="message">Текст заявки</label>
     <textarea id="message" rows="4"></textarea>
+    <p id="error" class="error" role="alert" hidden></p>
     <button type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+
+  <section id="ready" aria-live="polite" hidden>
+    <h2>Результат</h2>
+    <p>Тема: <strong id="topic"></strong></p>
+    <label for="draft">Черновик ответа (проверьте перед отправкой)</label>
+    <textarea id="draft" rows="4"></textarea>
+  </section>
+
+  <section id="manual" aria-live="polite" hidden>
+    <h2>Ручной разбор</h2>
+    <p class="warn">AI не смог разобрать заявку. Определите тему и напишите ответ вручную.</p>
+    <p>Исходный текст:</p>
+    <pre id="original"></pre>
+    <label for="manual-topic">Тема</label>
+    <select id="manual-topic">
+      <option value="">— выберите —</option>
+      <option value="delivery">delivery</option>
+      <option value="pricing">pricing</option>
+      <option value="other">other</option>
+    </select>
+    <label for="manual-draft">Ответ клиенту</label>
+    <textarea id="manual-draft" rows="4"></textarea>
+  </section>
+
   <script type="module">
-    const form = document.querySelector("form");
-    const result = document.querySelector("#result");
+    const $ = (selector) => document.querySelector(selector);
+    const form = $("form");
+    const message = $("#message");
+    const button = form.querySelector("button");
+    let latestRequestId = 0;
+
+    function clearResults() {
+      $("#ready").hidden = true;
+      $("#manual").hidden = true;
+      $("#topic").textContent = "";
+      $("#draft").value = "";
+      $("#original").textContent = "";
+      $("#manual-topic").value = "";
+      $("#manual-draft").value = "";
+    }
+
+    function showError(text) {
+      $("#error").textContent = text;
+      $("#error").hidden = !text;
+    }
+
+    function showManual(text) {
+      clearResults();
+      $("#original").textContent = text;
+      $("#manual").hidden = false;
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      const text = message.value;
+      showError("");
+      if (text.trim() === "") {
+        showError("Введите текст заявки.");
+        return;
+      }
+
+      const requestId = ++latestRequestId;
+      clearResults(); // предыдущий черновик не должен остаться на экране
+      button.disabled = true;
+      button.textContent = "Разбираем…";
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        const data = await reply.json();
+        if (requestId !== latestRequestId) return; // устаревший ответ
+        if (reply.ok && data.status === "ready" && data.topic && typeof data.draft === "string" && data.draft.trim()) {
+          $("#topic").textContent = data.topic;
+          $("#draft").value = data.draft;
+          $("#ready").hidden = false;
+        } else if (reply.status === 400) {
+          showError("Введите текст заявки.");
+        } else {
+          showManual(text);
+        }
+      } catch {
+        if (requestId !== latestRequestId) return;
+        showManual(text); // сеть недоступна, не JSON и т. п.
+      } finally {
+        if (requestId === latestRequestId) {
+          button.disabled = false;
+          button.textContent = "Разобрать заявку";
+        }
+      }
     });
   </script>
 </body>
